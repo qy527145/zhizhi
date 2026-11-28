@@ -34,6 +34,7 @@ export function ProjectIssuesPage() {
     <IssuesView
       key={projectId}
       title={project.name}
+      exportTitle={project.name}
       icon={<FolderKanban size={15} />}
       issues={issues}
       states={states}

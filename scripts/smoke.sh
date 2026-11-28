@@ -63,5 +63,20 @@ TOKEN=$OWNER; TID=$(req GET /tokens | field '[0]["id"]')
 req DELETE /tokens/$TID >/dev/null; expect 204 吊销令牌
 TOKEN=$PAT; req GET /auth/me >/dev/null; expect 401 吊销后失效
 
+# 自定义字段方案：建方案 → 项目选用 → 按字段名写值 → 必填校验
+TOKEN=$OWNER
+SCH=$(req POST /workspaces/zz/field-schemes '{"name":"研发","fields":[{"name":"类型","kind":"select","required":true,"options":[{"name":"缺陷"},{"name":"需求"}]},{"name":"工时","kind":"number"}]}' | field '["id"]'); expect 200 创建字段方案
+req PATCH /projects/$P "{\"field_scheme_id\":\"$SCH\"}" >/dev/null; expect 200 项目选用方案
+req POST /projects/$P/issues '{"title":"缺必填"}' >/dev/null; expect 400 必填字段校验
+I3=$(req POST /projects/$P/issues '{"title":"带字段","custom_fields":{"类型":"缺陷","工时":3}}' | field '["id"]'); expect 200 写入自定义字段
+N=$(req GET /projects/$P/fields | field '.__len__()'); expect 200 项目字段; [[ $N == 2 ]]
+
+# 导出 Excel：xlsx 是 zip，以 PK 开头
+XLSX=/tmp/zhizhi-smoke.xlsx
+CODE=$(curl -s -o "$XLSX" -w '%{http_code}' -H "Authorization: Bearer $OWNER" "$B/projects/$P/export")
+[[ $CODE == 200 && $(head -c 2 "$XLSX") == PK ]] || { echo "FAIL: 导出项目 $CODE"; exit 1; }; echo "ok  导出项目"
+CODE=$(curl -s -o "$XLSX" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER" -H 'Content-Type: application/json'   -d "{\"issue_ids\":[\"$I3\"]}" "$B/workspaces/zz/export")
+[[ $CODE == 200 && $(head -c 2 "$XLSX") == PK ]] || { echo "FAIL: 按 id 导出 $CODE"; exit 1; }; echo "ok  按 id 导出"
+
 TOKEN=""; req GET /auth/me >/dev/null; expect 401 未登录
 echo "全部通过"

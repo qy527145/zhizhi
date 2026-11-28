@@ -5,6 +5,7 @@ import { Toaster } from "@/components/Toaster";
 import { AuthPage } from "@/pages/AuthPage";
 import { ConnectPage } from "@/pages/ConnectPage";
 import { DashboardPage } from "@/pages/DashboardPage";
+import { FieldSchemesPage } from "@/pages/FieldSchemesPage";
 import { IssuePage } from "@/pages/IssuePage";
 import { MyIssuesPage } from "@/pages/MyIssuesPage";
 import { NewWorkspacePage } from "@/pages/NewWorkspacePage";
@@ -81,6 +82,7 @@ export default function App() {
             <Route index element={<MyIssuesPage />} />
             <Route path="dashboard" element={<DashboardPage />} />
             <Route path="settings" element={<SettingsPage />} />
+            <Route path="fields" element={<FieldSchemesPage />} />
             <Route path="connect" element={<ConnectPage />} />
             <Route path="projects/:projectId" element={<ProjectIssuesPage />} />
             <Route path="projects/:projectId/issues/:issueId" element={<IssuePage />} />

@@ -34,6 +34,7 @@ const issue = (o: Partial<Issue>): Issue => ({
   label_ids: [],
   attachments: [],
   comment_count: 0,
+  custom_fields: {},
   ...o,
 });
 const ctx = { groupOf: () => "unstarted" as const, today: "2026-05-10" };

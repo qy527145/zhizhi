@@ -1,5 +1,7 @@
 pub mod access;
 pub mod auth;
+pub mod export;
+pub mod fields;
 pub mod files;
 pub mod health;
 pub mod install;
@@ -26,6 +28,8 @@ pub fn router() -> Router<AppState> {
         .merge(workspaces::router())
         .merge(projects::router())
         .merge(issues::router())
+        .merge(fields::router())
+        .merge(export::router())
         .merge(views::router())
         // 未匹配的 `/api/*` 走 JSON 404，而不是掉进 SPA fallback 返回 HTML。
         .fallback(unknown_api)

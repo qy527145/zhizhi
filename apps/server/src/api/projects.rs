@@ -39,7 +39,7 @@ async fn list(
 ) -> AppResult<Json<Vec<Project>>> {
     let ws = access::workspace_by_slug(&s.db, &slug, &user.id).await?;
     let rows = sqlx::query_as::<_, Project>(
-        "SELECT id, workspace_id, name, identifier, description, created_at FROM projects
+        "SELECT id, workspace_id, name, identifier, description, field_scheme_id, created_at FROM projects
          WHERE workspace_id = ? ORDER BY created_at",
     )
     .bind(ws)
@@ -54,6 +54,8 @@ struct CreateReq {
     identifier: String,
     #[serde(default)]
     description: String,
+    /// 创建时直接选用一套自定义字段方案。
+    field_scheme_id: Option<String>,
 }
 
 fn validate_identifier(id: &str) -> AppResult<String> {
@@ -83,15 +85,20 @@ async fn create(
         name,
         identifier: validate_identifier(&req.identifier)?,
         description: req.description,
+        field_scheme_id: req.field_scheme_id,
         created_at: Utc::now(),
     };
+    if let Some(sid) = &p.field_scheme_id {
+        ensure_scheme_in(&s.db, sid, &p.workspace_id).await?;
+    }
     let mut tx = s.db.begin().await?;
-    sqlx::query("INSERT INTO projects (id, workspace_id, name, identifier, description, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    sqlx::query("INSERT INTO projects (id, workspace_id, name, identifier, description, field_scheme_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .bind(&p.id)
         .bind(&p.workspace_id)
         .bind(&p.name)
         .bind(&p.identifier)
         .bind(&p.description)
+        .bind(&p.field_scheme_id)
         .bind(p.created_at)
         .execute(&mut *tx)
         .await
@@ -116,7 +123,7 @@ async fn create(
 
 async fn fetch(db: &sqlx::SqlitePool, id: &str) -> AppResult<Project> {
     Ok(sqlx::query_as::<_, Project>(
-        "SELECT id, workspace_id, name, identifier, description, created_at FROM projects WHERE id = ?",
+        "SELECT id, workspace_id, name, identifier, description, field_scheme_id, created_at FROM projects WHERE id = ?",
     )
     .bind(id)
     .fetch_one(db)
@@ -132,10 +139,25 @@ async fn detail(
     Ok(Json(fetch(&s.db, &id).await?))
 }
 
+async fn ensure_scheme_in(db: &sqlx::SqlitePool, scheme_id: &str, ws: &str) -> AppResult<()> {
+    let ok: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM field_schemes WHERE id = ? AND workspace_id = ?")
+            .bind(scheme_id)
+            .bind(ws)
+            .fetch_optional(db)
+            .await?;
+    ok.map(|_| ())
+        .ok_or_else(|| AppError::BadRequest("无效的字段方案".into()))
+}
+
 #[derive(Deserialize)]
+#[allow(clippy::option_option)]
 struct UpdateReq {
     name: Option<String>,
     description: Option<String>,
+    /// 切换自定义字段方案（仅所有者/管理员）；null 表示不使用方案。
+    #[serde(default, deserialize_with = "super::issues::nullable")]
+    field_scheme_id: Option<Option<String>>,
 }
 
 async fn update(
@@ -144,7 +166,18 @@ async fn update(
     Path(id): Path<String>,
     Json(req): Json<UpdateReq>,
 ) -> AppResult<Json<Project>> {
-    access::project(&s.db, &id, &user.id).await?;
+    let ws = access::project(&s.db, &id, &user.id).await?;
+    if let Some(scheme) = &req.field_scheme_id {
+        access::ensure_admin(&s.db, &ws, &user.id).await?;
+        if let Some(sid) = scheme {
+            ensure_scheme_in(&s.db, sid, &ws).await?;
+        }
+        sqlx::query("UPDATE projects SET field_scheme_id = ? WHERE id = ?")
+            .bind(scheme)
+            .bind(&id)
+            .execute(&s.db)
+            .await?;
+    }
     if let Some(name) = req.name.as_deref().map(str::trim) {
         if name.is_empty() {
             return Err(AppError::BadRequest("项目名称不能为空".into()));

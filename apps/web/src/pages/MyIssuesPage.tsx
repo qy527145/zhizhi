@@ -36,6 +36,7 @@ export function MyIssuesPage() {
   return (
     <IssuesView
       title="我的任务"
+      exportTitle="我的任务"
       icon={<Inbox size={15} />}
       issues={issues}
       emptyText="暂时没有指派给你的任务"

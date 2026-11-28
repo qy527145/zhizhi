@@ -59,7 +59,70 @@ export interface Project {
   name: string;
   identifier: string;
   description: string;
+  /** 项目选用的自定义字段方案，未选用时为 null。 */
+  field_scheme_id: string | null;
   created_at: string;
+}
+
+/** 自定义字段类型，对应 `apps/server/src/models.rs` 的 `FIELD_KINDS`。 */
+export type CustomFieldKind =
+  | "text"
+  | "number"
+  | "date"
+  | "select"
+  | "multi_select"
+  | "member"
+  | "checkbox"
+  | "url";
+
+export interface FieldOption {
+  id: string;
+  name: string;
+  color: string;
+}
+
+/** 字段定义，对应 `CustomField`。 */
+export interface CustomField {
+  id: string;
+  scheme_id: string;
+  name: string;
+  kind: CustomFieldKind;
+  /** 仅 select / multi_select 有选项。 */
+  options: FieldOption[];
+  required: boolean;
+  description: string;
+  position: number;
+}
+
+/** 自定义字段方案（模板），工作区级，项目选用一套。 */
+export interface FieldScheme {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  fields: CustomField[];
+}
+
+/**
+ * 自定义字段值：text/url/date → string，number → number，checkbox → true，
+ * select/member → id，multi_select → id[]。null 表示清空（仅用于写入）。
+ */
+export type CustomFieldValue = string | number | boolean | string[] | null;
+
+/** 创建/修改字段时的选项；新选项省略 id。 */
+export interface FieldOptionInput {
+  id?: string;
+  name: string;
+  color?: string;
+}
+
+export interface CustomFieldInput {
+  name: string;
+  kind: CustomFieldKind;
+  options?: FieldOptionInput[];
+  required?: boolean;
+  description?: string;
 }
 
 export interface IssueState {
@@ -97,6 +160,8 @@ export interface Issue {
   label_ids: string[];
   attachments: Attachment[];
   comment_count: number;
+  /** 字段 id → 值；只含项目当前方案里有值的字段。 */
+  custom_fields: Record<string, CustomFieldValue>;
 }
 
 /** 附件元数据，对应 `apps/server/src/models.rs` 的 `Attachment`。正文用 `![说明](ATT-xxx)` 引用。 */
@@ -221,4 +286,6 @@ export type IssuePatch = Partial<
 > & {
   /** 新上传、需要绑定到任务上的附件 id。 */
   attachment_ids?: string[];
+  /** 只修改出现的字段，键为字段 id（或字段名）；null 表示清空。 */
+  custom_fields?: Record<string, CustomFieldValue>;
 };

@@ -1,10 +1,11 @@
-import type { Issue, Project, SortBy, TableColumn } from "@zhizhi/shared";
+import type { CustomField, Issue, Project, SortBy, TableColumn } from "@zhizhi/shared";
 import { cn } from "@zhizhi/ui/lib/utils";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { useMemo } from "react";
 import { ALL_COLUMNS } from "@/lib/issueView";
 import { relativeTime } from "@/lib/utils";
 import { useUi } from "@/stores/ui";
+import { FieldValueView } from "./CustomFields";
 import {
   AssigneeButton,
   DueButton,
@@ -70,10 +71,11 @@ function Header({
   );
 }
 
-/** 表格视图：点表头排序，单元格直接改属性，列的显隐在「显示」菜单里。 */
+/** 表格视图：点表头排序，单元格直接改属性，列的显隐在「显示」菜单里。项目视图下追加自定义字段列。 */
 export function IssueTable({
   issues,
   projects,
+  fields = [],
   columns,
   sortBy,
   sortDesc,
@@ -82,6 +84,7 @@ export function IssueTable({
 }: {
   issues: Issue[];
   projects: Project[];
+  fields?: CustomField[];
   columns: TableColumn[];
   sortBy: SortBy;
   sortDesc: boolean;
@@ -112,6 +115,11 @@ export function IssueTable({
                 />
               </th>
             ))}
+            {fields.map((f) => (
+              <th key={f.id} className="whitespace-nowrap pr-3 font-medium">
+                <span className="px-1">{f.name}</span>
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
@@ -136,6 +144,11 @@ export function IssueTable({
               {visible.map((c) => (
                 <td key={c.key} className="whitespace-nowrap pr-3">
                   <Cell issue={i} col={c.key} />
+                </td>
+              ))}
+              {fields.map((f) => (
+                <td key={f.id} className="max-w-56 truncate whitespace-nowrap px-1 pr-3 text-xs">
+                  <FieldValueView field={f} value={i.custom_fields[f.id]} placeholder="—" />
                 </td>
               ))}
             </tr>

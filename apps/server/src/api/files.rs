@@ -253,6 +253,6 @@ mod tests {
 
     #[test]
     fn ignores_unterminated_refs() {
-        assert!(attachment_refs("![a](ATT-ab12").is_empty());
+        assert_eq!(attachment_refs("![a](ATT-ab12").len(), 0);
     }
 }

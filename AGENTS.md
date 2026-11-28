@@ -21,6 +21,8 @@ Bun 与 Turbo 负责前端和任务编排。
 | `apps/server/src/error.rs`           | `AppError` → 统一 JSON 错误响应                                                   |
 | `apps/server/migrations/`            | SQL 迁移，启动时自动执行                                                          |
 | `apps/server/src/api/files.rs`       | 附件上传下载与正文引用校验                                                        |
+| `apps/server/src/api/fields.rs`      | 自定义字段方案（工作区级模板）、字段定义、任务字段值的校验与读写                  |
+| `apps/server/src/api/export.rs`      | 任务导出 Excel（rust_xlsxwriter），自定义字段按字段名合并成列                     |
 | `apps/cli/`                          | `zhizhi` 命令行（clap + 阻塞 reqwest），`skill/` 是编译期打进二进制的 Agent Skill |
 | `apps/server/src/api/install.rs`     | `/install.sh`、`/install.ps1`、`/download`、`/dl/*`，assets/ 下是脚本模板         |
 | `apps/web/src/pages/ConnectPage.tsx` | 浏览器里的五步接入引导（安装 → 令牌 → 登录 → Skill → 使用）                       |

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::{
     Json, Router,
@@ -9,7 +9,7 @@ use axum::{
 use chrono::Utc;
 use serde::{Deserialize, Deserializer};
 
-use super::{access, files};
+use super::{access, fields, files};
 use crate::{
     error::{AppError, AppResult},
     models::{Activity, Attachment, Comment, Issue, PRIORITIES, new_id},
@@ -31,7 +31,7 @@ pub fn router() -> Router<AppState> {
 ///
 /// 三态（缺省 / null / 值）无法用普通 `Option` 表达，因此这里刻意使用 `Option<Option<T>>`。
 #[allow(clippy::option_option)]
-fn nullable<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+pub(super) fn nullable<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -91,7 +91,7 @@ async fn attach_files(db: &sqlx::SqlitePool, issues: &mut [Issue]) -> AppResult<
     for i in issues.iter_mut() {
         i.comment_count = counts.get(&i.id).copied().unwrap_or(0);
     }
-    Ok(())
+    fields::attach_values(db, issues).await
 }
 
 async fn fetch(db: &sqlx::SqlitePool, id: &str) -> AppResult<Issue> {
@@ -105,8 +105,8 @@ async fn fetch(db: &sqlx::SqlitePool, id: &str) -> AppResult<Issue> {
 }
 
 /// 任务列表的过滤条件；多值用逗号分隔，Web 和 CLI 共用。
-#[derive(Deserialize)]
-struct ListQuery {
+#[derive(Deserialize, Default)]
+pub(super) struct ListQuery {
     state: Option<String>,
     priority: Option<String>,
     /// 成员 id，`none` 表示未指派，可与成员 id 混用。
@@ -145,6 +145,15 @@ async fn list(
     Query(f): Query<ListQuery>,
 ) -> AppResult<Json<Vec<Issue>>> {
     access::project(&s.db, &id, &user.id).await?;
+    Ok(Json(query_project(&s.db, id, &f).await?))
+}
+
+/// 按过滤条件查询项目内的任务（已附带标签、附件、自定义字段）。调用方负责鉴权。
+pub(super) async fn query_project(
+    db: &sqlx::SqlitePool,
+    id: String,
+    f: &ListQuery,
+) -> AppResult<Vec<Issue>> {
     let mut qb =
         sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT * FROM issues WHERE project_id = ");
     qb.push_bind(id);
@@ -208,9 +217,35 @@ async fn list(
     }
     qb.push(" ORDER BY sort_order");
 
-    let mut rows = qb.build_query_as::<Issue>().fetch_all(&s.db).await?;
-    attach_labels(&s.db, &mut rows).await?;
-    Ok(Json(rows))
+    let mut rows = qb.build_query_as::<Issue>().fetch_all(db).await?;
+    attach_labels(db, &mut rows).await?;
+    Ok(rows)
+}
+
+/// 按 id 取一批任务（保持给定顺序，跳过不存在的），调用方负责鉴权。
+pub(super) async fn fetch_many(db: &sqlx::SqlitePool, ids: &[String]) -> AppResult<Vec<Issue>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows = Vec::with_capacity(ids.len());
+    // SQLite 绑定参数有上限，分批查询。
+    for chunk in ids.chunks(500) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let sql = format!("SELECT * FROM issues WHERE id IN ({placeholders})");
+        let mut q = sqlx::query_as::<_, Issue>(&sql);
+        for id in chunk {
+            q = q.bind(id);
+        }
+        rows.extend(q.fetch_all(db).await?);
+    }
+    let order: HashMap<&str, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    rows.sort_by_key(|i| order.get(i.id.as_str()).copied().unwrap_or(usize::MAX));
+    attach_labels(db, &mut rows).await?;
+    Ok(rows)
 }
 
 /// 把 `CORE-12` 拆成项目标识和序号；标识大小写不敏感。
@@ -291,6 +326,9 @@ struct CreateReq {
     /// 先上传得到的附件 id；正文里用 `![说明](ATT-xxx)` 引用。
     #[serde(default)]
     attachment_ids: Vec<String>,
+    /// 自定义字段值：键为字段 id 或字段名称，值格式见 `fields.rs`。
+    #[serde(default)]
+    custom_fields: BTreeMap<String, serde_json::Value>,
 }
 
 fn validate_title(t: &str) -> AppResult<String> {
@@ -385,6 +423,15 @@ async fn create(
     if let Some(a) = &req.assignee_id {
         access::ensure_member(&s.db, &ws, a).await?;
     }
+    let field_values = fields::validate_values(
+        &s.db,
+        &project_id,
+        &ws,
+        &req.custom_fields,
+        &BTreeMap::new(),
+        true,
+    )
+    .await?;
     let state_id = if let Some(sid) = req.state_id {
         ensure_state(&s.db, &project_id, &sid).await?;
         sid
@@ -446,6 +493,7 @@ async fn create(
         &req.description,
     )
     .await?;
+    field_values.apply(&mut tx, &id).await?;
     log_activity(&mut tx, &id, &user.id, "created", None, None).await?;
     tx.commit().await?;
     Ok(Json(fetch(&s.db, &id).await?))
@@ -478,6 +526,8 @@ struct UpdateReq {
     label_ids: Option<Vec<String>>,
     attachment_ids: Option<Vec<String>>,
     sort_order: Option<f64>,
+    /// 只修改出现的字段；值为 null 表示清空。
+    custom_fields: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 async fn log_activity(
@@ -504,14 +554,15 @@ async fn log_activity(
     Ok(())
 }
 
-/// 更新前的全部校验，保证后面在单个事务里写入时不会部分失败。返回规范化后的标题。
+/// 更新前的全部校验，保证后面在单个事务里写入时不会部分失败。
+/// 返回规范化后的标题与待写入的自定义字段值。
 async fn validate_update(
     db: &sqlx::SqlitePool,
     project_id: &str,
     ws: &str,
     cur: &Issue,
     req: &UpdateReq,
-) -> AppResult<Option<String>> {
+) -> AppResult<(Option<String>, fields::ValueChanges)> {
     let title = req.title.as_deref().map(validate_title).transpose()?;
     if let Some(p) = &req.priority {
         validate_priority(p)?;
@@ -536,7 +587,13 @@ async fn validate_update(
         .unwrap_or_else(|| cur.start_date.clone());
     let due = req.due_date.clone().unwrap_or_else(|| cur.due_date.clone());
     validate_range(start.as_deref(), due.as_deref())?;
-    Ok(title)
+    let values = match &req.custom_fields {
+        Some(input) => {
+            fields::validate_values(db, project_id, ws, input, &cur.custom_fields, false).await?
+        }
+        None => fields::ValueChanges::default(),
+    };
+    Ok((title, values))
 }
 
 async fn update(
@@ -547,7 +604,7 @@ async fn update(
 ) -> AppResult<Json<Issue>> {
     let (project_id, ws) = access::issue(&s.db, &id, &user.id).await?;
     let cur = fetch(&s.db, &id).await?;
-    let title = validate_update(&s.db, &project_id, &ws, &cur, &req).await?;
+    let (title, field_values) = validate_update(&s.db, &project_id, &ws, &cur, &req).await?;
     let touches_files = req.description.is_some() || req.attachment_ids.is_some();
     let final_desc = req
         .description
@@ -616,6 +673,9 @@ async fn update(
             set_labels(&mut tx, &project_id, &id, &labels).await?;
             log_activity(&mut tx, &id, &user.id, "labels", None, None).await?;
         }
+    }
+    for name in field_values.apply(&mut tx, &id).await? {
+        log_activity(&mut tx, &id, &user.id, "custom_field", None, Some(&name)).await?;
     }
     if touches_files {
         files::attach(

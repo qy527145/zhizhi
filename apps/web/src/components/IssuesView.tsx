@@ -5,6 +5,7 @@ import {
   CalendarDays,
   ChartGantt,
   Columns3,
+  FileSpreadsheet,
   List,
   Plus,
   Save,
@@ -16,6 +17,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useSearchParams } from "react-router";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { useIssueHotkeys } from "@/hooks/useIssueHotkeys";
+import { api } from "@/lib/api";
 import { PRIORITIES, STATE_GROUP_LABEL } from "@/lib/constants";
 import {
   DEFAULT_CONFIG,
@@ -63,6 +65,7 @@ export function IssuesView({
   states,
   projectId,
   emptyText,
+  exportTitle,
 }: {
   title: ReactNode;
   icon: ReactNode;
@@ -71,6 +74,8 @@ export function IssuesView({
   /** 传入时支持保存视图。 */
   projectId?: string;
   emptyText: string;
+  /** 导出 Excel 的文件名主体。 */
+  exportTitle: string;
 }) {
   const ui = useUi();
   const projects = useWorkspace((s) => s.projects);
@@ -177,6 +182,30 @@ export function IssuesView({
   useEffect(() => {
     if (count > 0) setFilterOpen(true);
   }, [count]);
+
+  const [exporting, setExporting] = useState(false);
+  const slug = useWorkspace((s) => s.slug);
+  // 导出「所见即所得」：当前筛选、排序后的任务，顺序与界面一致。
+  const exportExcel = async () => {
+    if (!slug || exporting) return;
+    if (!sorted.length) {
+      toast.error("当前视图没有可导出的任务");
+      return;
+    }
+    setExporting(true);
+    try {
+      const name = await api.exportIssues(
+        slug,
+        sorted.map((i) => i.id),
+        saved ? `${exportTitle} - ${saved.name}` : exportTitle,
+      );
+      toast.success(`已导出 ${sorted.length} 条任务：${name}`);
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const [displayAnchor, setDisplayAnchor] = useState<HTMLElement | null>(null);
   const [saveAnchor, setSaveAnchor] = useState<HTMLElement | null>(null);
@@ -308,6 +337,7 @@ export function IssuesView({
           <IssueTable
             issues={sorted}
             projects={projects}
+            fields={projectId ? (meta[projectId]?.fields ?? []) : []}
             columns={config.columns}
             sortBy={config.sortBy}
             sortDesc={config.sortDesc}
@@ -378,6 +408,14 @@ export function IssuesView({
         </Button>
         <Button variant="ghost" onClick={(e) => setDisplayAnchor(e.currentTarget)}>
           显示
+        </Button>
+        <Button
+          variant="ghost"
+          onClick={exportExcel}
+          disabled={exporting}
+          title="按当前筛选与排序导出为 Excel"
+        >
+          <FileSpreadsheet size={13} /> {exporting ? "导出中…" : "导出"}
         </Button>
         <Segmented
           value={config.kind}

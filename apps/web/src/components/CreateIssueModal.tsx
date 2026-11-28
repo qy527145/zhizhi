@@ -1,4 +1,4 @@
-import type { Attachment, Priority } from "@zhizhi/shared";
+import type { Attachment, CustomFieldValue, Priority } from "@zhizhi/shared";
 import { cn } from "@zhizhi/ui/lib/utils";
 import { Button, Kbd, Modal } from "@zhizhi/ui/ui";
 import {
@@ -19,6 +19,7 @@ import { useIssues } from "@/stores/issues";
 import { toast } from "@/stores/toast";
 import { useUi } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
+import { FieldInput, isEmptyValue } from "./CustomFields";
 import { type DraftPick, DraftPicker, Popover } from "./DraftPicker";
 import { Avatar, LabelDot, PriorityIcon, StateIcon } from "./icons";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
@@ -96,6 +97,7 @@ function CreateIssueForm({
   const [due, setDue] = useState<string | null>(presetDue);
   const [start, setStart] = useState<string | null>(null);
   const [labelIds, setLabelIds] = useState<string[]>([]);
+  const [fieldValues, setFieldValues] = useState<Record<string, CustomFieldValue>>({});
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pick, setPick] = useState<{ el: HTMLElement; p: DraftPick } | null>(null);
@@ -145,6 +147,11 @@ function CreateIssueForm({
 
   const submit = async () => {
     if (!title.trim() || !projectId || busy) return;
+    const missing = meta?.fields.find((f) => f.required && isEmptyValue(fieldValues[f.id]));
+    if (missing) {
+      toast.error(`请填写必填字段「${missing.name}」`);
+      return;
+    }
     if (desc.includes("](uploading-")) {
       toast.error("图片还在上传，请稍候");
       return;
@@ -163,6 +170,9 @@ function CreateIssueForm({
         start_date: start,
         label_ids: labelIds,
         attachment_ids: used.map((a) => a.id),
+        custom_fields: Object.fromEntries(
+          Object.entries(fieldValues).filter(([, v]) => !isEmptyValue(v)),
+        ),
       });
       sessionStorage.removeItem(DRAFT_KEY(projectId));
       localStorage.setItem(LAST_PROJECT, projectId);
@@ -210,6 +220,7 @@ function CreateIssueForm({
                 setProjectId(id);
                 setStateId(undefined);
                 setLabelIds([]);
+                setFieldValues({});
               },
             })
           }
@@ -330,6 +341,30 @@ function CreateIssueForm({
           {due ? `截止 ${formatDue(due)}` : "截止日期"}
         </Chip>
       </div>
+
+      {meta && meta.fields.length > 0 && (
+        <div className="grid grid-cols-2 gap-x-4 gap-y-1 border-t border-zinc-100 px-5 py-2.5">
+          {meta.fields.map((f) => (
+            <div key={f.id} className="flex min-h-7 items-center gap-2">
+              <span
+                className="w-20 shrink-0 truncate text-xs text-zinc-500"
+                title={f.description || f.name}
+              >
+                {f.name}
+                {f.required && <span className="text-red-500"> *</span>}
+              </span>
+              <div className="min-w-0 flex-1">
+                <FieldInput
+                  field={f}
+                  value={fieldValues[f.id]}
+                  placeholder="未填写"
+                  onChange={(v) => setFieldValues((xs) => ({ ...xs, [f.id]: v }))}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="flex items-center justify-between border-t border-zinc-100 bg-zinc-50/60 px-5 py-2.5">
         <label className="flex cursor-pointer select-none items-center gap-2 text-xs text-zinc-500">

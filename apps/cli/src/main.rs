@@ -109,7 +109,7 @@ enum Cmd {
     /// 任务
     Issue {
         #[command(subcommand)]
-        cmd: IssueCmd,
+        cmd: Box<IssueCmd>,
     },
     /// 附件
     File {
@@ -229,6 +229,9 @@ enum IssueCmd {
         /// 上传附件；描述里写 ![说明](./a.png) 会换成附件引用，没引用的图片追加到描述末尾
         #[arg(long = "attach")]
         attach: Vec<PathBuf>,
+        /// 自定义字段：`名称=值`，可重复。多选用逗号分隔，勾选写 true/false
+        #[arg(long = "field", value_name = "名称=值")]
+        fields: Vec<String>,
     },
     /// 修改任务，只改给出的字段
     Edit {
@@ -256,7 +259,20 @@ enum IssueCmd {
         due: Option<String>,
         #[arg(long = "attach")]
         attach: Vec<PathBuf>,
+        /// 自定义字段：`名称=值`，可重复；`名称=` 表示清空
+        #[arg(long = "field", value_name = "名称=值")]
+        fields: Vec<String>,
     },
+    /// 导出任务为 Excel（.xlsx），筛选条件与 list 相同
+    Export {
+        #[command(flatten)]
+        f: Filters,
+        /// 输出文件路径，默认用服务端给的文件名存到当前目录
+        #[arg(long, short = 'o')]
+        output: Option<PathBuf>,
+    },
+    /// 查看项目当前方案里的自定义字段（名称、类型、可选值）
+    Fields,
     /// 把任务移到某个状态，如 started、已完成
     Move { key: String, state: String },
     /// 指派任务；不给成员时指派给自己
@@ -583,6 +599,7 @@ struct Ctx<'a> {
     members: Vec<Value>,
     me: Value,
     meta: std::cell::RefCell<BTreeMap<String, ProjectMeta>>,
+    fields: std::cell::RefCell<BTreeMap<String, Vec<Value>>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -605,6 +622,7 @@ impl<'a> Ctx<'a> {
             members,
             me,
             meta: std::cell::RefCell::new(BTreeMap::new()),
+            fields: std::cell::RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -660,6 +678,69 @@ impl<'a> Ctx<'a> {
             .borrow_mut()
             .insert(project_id.to_owned(), (states.clone(), labels.clone()));
         (states, labels)
+    }
+
+    /// 项目当前字段方案里的自定义字段定义。
+    fn fields(&self, project_id: &str) -> Vec<Value> {
+        if let Some(f) = self.fields.borrow().get(project_id) {
+            return f.clone();
+        }
+        let fields = self
+            .api
+            .get(&format!("/projects/{project_id}/fields"))
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        self.fields
+            .borrow_mut()
+            .insert(project_id.to_owned(), fields.clone());
+        fields
+    }
+
+    /// 把 `名称=值` 解析成服务端的 `custom_fields`：选项写名称、成员写邮箱/名字/me。
+    fn custom_fields(&self, project_id: &str, pairs: &[String]) -> Value {
+        let defs = self.fields(project_id);
+        let mut out = serde_json::Map::new();
+        for pair in pairs {
+            let Some((name, raw)) = pair.split_once('=') else {
+                self.invalid(&format!("--field 需要写成「名称=值」，收到「{pair}」"));
+            };
+            let (name, raw) = (name.trim(), raw.trim());
+            let Some(def) = defs.iter().find(|f| f["name"] == name) else {
+                let all: Vec<&str> = defs.iter().filter_map(|f| f["name"].as_str()).collect();
+                self.invalid(&if all.is_empty() {
+                    "项目没有选用字段方案，不能设置自定义字段".to_owned()
+                } else {
+                    format!("没有自定义字段「{name}」。可用：{}", all.join("、"))
+                });
+            };
+            let v = if raw.is_empty() || raw == "none" {
+                Value::Null
+            } else {
+                match def["kind"].as_str().unwrap_or_default() {
+                    "number" => raw
+                        .parse::<f64>()
+                        .ok()
+                        .and_then(serde_json::Number::from_f64)
+                        .map_or_else(
+                            || self.invalid(&format!("字段「{name}」应为数字")),
+                            Value::Number,
+                        ),
+                    "date" => json!(parse_date(raw, self.json())),
+                    "checkbox" => json!(matches!(raw, "true" | "yes" | "1" | "是")),
+                    "member" => json!(self.member_id(raw)),
+                    "multi_select" => json!(
+                        raw.split([',', '，', '、'])
+                            .map(str::trim)
+                            .filter(|x| !x.is_empty())
+                            .collect::<Vec<_>>()
+                    ),
+                    _ => json!(raw),
+                }
+            };
+            out.insert(name.to_owned(), v);
+        }
+        Value::Object(out)
     }
 
     /// 状态可以写名字（「进行中」）或分组（started）。
@@ -792,6 +873,41 @@ impl<'a> Ctx<'a> {
             .map(|l| l["name"].clone())
             .collect();
         issue["labels"] = json!(names);
+        // 自定义字段换成「字段名 → 可读值」，Agent 不必再查字段定义。
+        let defs = self.fields(&project_id);
+        if !defs.is_empty() {
+            let mut readable = serde_json::Map::new();
+            for f in &defs {
+                let v = &issue["custom_fields"][f["id"].as_str().unwrap_or_default()];
+                if v.is_null() {
+                    continue;
+                }
+                let opt = |id: &Value| {
+                    f["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|o| o["id"] == *id)
+                        .map_or(Value::Null, |o| o["name"].clone())
+                };
+                let shown = match f["kind"].as_str() {
+                    Some("select") => opt(v),
+                    Some("multi_select") => {
+                        json!(
+                            v.as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(opt)
+                                .collect::<Vec<_>>()
+                        )
+                    }
+                    Some("member") => json!(self.member_name(v)),
+                    _ => v.clone(),
+                };
+                readable.insert(s_of(f, "name"), shown);
+            }
+            issue["fields"] = Value::Object(readable);
+        }
         issue
     }
 }
@@ -1060,6 +1176,21 @@ fn print_issue_detail(i: &Value) {
         .collect();
     if !labels.is_empty() {
         println!("标签 {}", labels.join("、"));
+    }
+    if let Some(fields) = i["fields"].as_object() {
+        for (k, v) in fields {
+            let shown = match v {
+                Value::String(s) => s.clone(),
+                Value::Array(xs) => xs
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("、"),
+                Value::Bool(true) => "是".to_owned(),
+                other => other.to_string(),
+            };
+            println!("{k} {shown}");
+        }
     }
     let desc = i["description_local"]
         .as_str()
@@ -1427,6 +1558,7 @@ fn issue_cmd(g: &Global, cmd: &IssueCmd) {
             start,
             due,
             attach,
+            fields,
         } => cmd_create(
             &ctx,
             &CreateArgs {
@@ -1439,6 +1571,7 @@ fn issue_cmd(g: &Global, cmd: &IssueCmd) {
                 start: start.as_deref(),
                 due: due.as_deref(),
                 attach,
+                fields,
             },
         ),
         IssueCmd::Edit {
@@ -1452,6 +1585,7 @@ fn issue_cmd(g: &Global, cmd: &IssueCmd) {
             start,
             due,
             attach,
+            fields,
         } => cmd_edit(
             &ctx,
             key,
@@ -1465,8 +1599,11 @@ fn issue_cmd(g: &Global, cmd: &IssueCmd) {
                 start: start.as_deref(),
                 due: due.as_deref(),
                 attach,
+                fields,
             },
         ),
+        IssueCmd::Export { f, output } => cmd_export(&ctx, f, output.as_deref()),
+        IssueCmd::Fields => cmd_fields(&ctx),
         IssueCmd::Move { key, state } => cmd_move(&ctx, key, state),
         IssueCmd::Assign { key, member } => cmd_assign(&ctx, key, member.as_deref()),
         IssueCmd::Comment { key, body, attach } => cmd_comment(&ctx, key, body, attach),
@@ -1485,6 +1622,7 @@ struct CreateArgs<'a> {
     start: Option<&'a str>,
     due: Option<&'a str>,
     attach: &'a [PathBuf],
+    fields: &'a [String],
 }
 
 #[allow(clippy::struct_field_names)]
@@ -1498,6 +1636,7 @@ struct EditArgs<'a> {
     start: Option<&'a str>,
     due: Option<&'a str>,
     attach: &'a [PathBuf],
+    fields: &'a [String],
 }
 
 fn cmd_list(ctx: &Ctx, f: &Filters) {
@@ -1574,6 +1713,9 @@ fn cmd_create(ctx: &Ctx, a: &CreateArgs) {
     if let Some(d) = a.due {
         body["due_date"] = json!(parse_date(d, json));
     }
+    if !a.fields.is_empty() {
+        body["custom_fields"] = ctx.custom_fields(&pid, a.fields);
+    }
     // 参数全部校验完再上传，避免校验失败留下没人用的附件。
     let desc = read_text(a.desc, json);
     let uploaded = ctx.api.upload(a.attach);
@@ -1611,6 +1753,9 @@ fn cmd_edit(ctx: &Ctx, key: &str, a: &EditArgs) {
     if let Some(d) = a.due {
         body["due_date"] = json!(parse_date(d, json));
     }
+    if !a.fields.is_empty() {
+        body["custom_fields"] = ctx.custom_fields(&pid, a.fields);
+    }
     if !a.attach.is_empty() || a.desc.is_some() {
         // 重新上传时以新正文（或原正文）为底，已有附件保持不动。
         let base = a
@@ -1626,6 +1771,107 @@ fn cmd_edit(ctx: &Ctx, key: &str, a: &EditArgs) {
     let id = s_of(&cur, "id");
     let issue = ctx.enrich(ctx.api.patch(&format!("/issues/{id}"), &body));
     emit(&issue, json, |i| println!("已更新 {}", s_of(i, "key")));
+}
+
+/// 导出 Excel：复用 list 的名称解析与过滤，再按 id 让服务端生成，结果与 list 一致。
+fn cmd_export(ctx: &Ctx, f: &Filters, output: Option<&Path>) {
+    let json = ctx.json();
+    let rows = list_issues(ctx, f);
+    if rows.is_empty() {
+        ctx.invalid("没有符合条件的任务可导出");
+    }
+    let ids: Vec<String> = rows.iter().map(|i| s_of(i, "id")).collect();
+    let title = ctx.api.r.project.as_deref().map_or_else(
+        || ctx.api.r.workspace.clone(),
+        |p| s_of(ctx.project(Some(p)), "name"),
+    );
+    let resp = ctx.api.checked(
+        ctx.api
+            .req(
+                Method::POST,
+                &format!("/workspaces/{}/export", ctx.api.r.workspace),
+            )
+            .json(&json!({ "issue_ids": ids, "title": title })),
+    );
+    let suggested = resp
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(filename_from_disposition)
+        .unwrap_or_else(|| "zhizhi-export.xlsx".to_owned());
+    let dest = output.map_or_else(
+        || PathBuf::from(safe_filename(&suggested)),
+        Path::to_path_buf,
+    );
+    let bytes = resp
+        .bytes()
+        .unwrap_or_else(|e| fail(code::NETWORK, json, "network", &e.to_string()));
+    if let Err(e) = std::fs::write(&dest, &bytes) {
+        fail(
+            code::GENERAL,
+            json,
+            "io",
+            &format!("{}：{e}", dest.display()),
+        );
+    }
+    let path = std::path::absolute(&dest)
+        .unwrap_or(dest)
+        .display()
+        .to_string();
+    emit(&json!({ "path": path, "count": rows.len() }), json, |v| {
+        println!("已导出 {} 个任务 → {}", v["count"], s_of(v, "path"));
+    });
+}
+
+/// 从 `Content-Disposition` 取文件名：优先 RFC 5987 的 `filename*=UTF-8''…`。
+fn filename_from_disposition(h: &str) -> Option<String> {
+    if let Some(rest) = h.split("filename*=UTF-8''").nth(1) {
+        let enc = rest.split(';').next().unwrap_or_default().trim();
+        let mut bytes = Vec::with_capacity(enc.len());
+        let mut it = enc.bytes();
+        while let Some(b) = it.next() {
+            if b == b'%' {
+                let hex: String = it.by_ref().take(2).map(char::from).collect();
+                bytes.push(u8::from_str_radix(&hex, 16).ok()?);
+            } else {
+                bytes.push(b);
+            }
+        }
+        return String::from_utf8(bytes).ok();
+    }
+    let rest = h.split("filename=\"").nth(1)?;
+    rest.split('"').next().map(str::to_owned)
+}
+
+fn cmd_fields(ctx: &Ctx) {
+    let project = ctx.project(None).clone();
+    let defs = ctx.fields(&s_of(&project, "id"));
+    emit(&Value::Array(defs), ctx.json(), |v| {
+        let defs = v.as_array().cloned().unwrap_or_default();
+        if defs.is_empty() {
+            println!("项目 {} 没有选用字段方案", s_of(&project, "identifier"));
+            return;
+        }
+        for f in &defs {
+            let opts: Vec<&str> = f["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|o| o["name"].as_str())
+                .collect();
+            println!(
+                "{}{}  [{}]{}",
+                s_of(f, "name"),
+                if f["required"] == true { " *" } else { "" },
+                s_of(f, "kind"),
+                if opts.is_empty() {
+                    String::new()
+                } else {
+                    format!("  可选：{}", opts.join("、"))
+                }
+            );
+        }
+    });
 }
 
 fn cmd_move(ctx: &Ctx, key: &str, state: &str) {
@@ -1691,6 +1937,21 @@ fn cmd_delete(ctx: &Ctx, key: &str, yes: bool) {
 
 fn ids_of(uploaded: &[Value]) -> Vec<Value> {
     uploaded.iter().map(|a| a["id"].clone()).collect()
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::filename_from_disposition;
+
+    #[test]
+    fn parses_utf8_filename() {
+        let h = "attachment; filename=\"__.xlsx\"; filename*=UTF-8''%E6%A0%B8%E5%BF%83.xlsx";
+        assert_eq!(filename_from_disposition(h).as_deref(), Some("核心.xlsx"));
+        assert_eq!(
+            filename_from_disposition("attachment; filename=\"a.xlsx\"").as_deref(),
+            Some("a.xlsx")
+        );
+    }
 }
 
 #[cfg(test)]

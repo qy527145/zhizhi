@@ -136,15 +136,7 @@ async fn add_member(
     Json(req): Json<AddMemberReq>,
 ) -> AppResult<Json<Member>> {
     let ws_id = access::workspace_by_slug(&s.db, &slug, &user.id).await?;
-    let (role,): (String,) =
-        sqlx::query_as("SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?")
-            .bind(&ws_id)
-            .bind(&user.id)
-            .fetch_one(&s.db)
-            .await?;
-    if role != "owner" && role != "admin" {
-        return Err(AppError::Forbidden);
-    }
+    access::ensure_admin(&s.db, &ws_id, &user.id).await?;
     let target: (String, String, String) =
         sqlx::query_as("SELECT id, email, name FROM users WHERE email = ?")
             .bind(req.email.trim().to_lowercase())

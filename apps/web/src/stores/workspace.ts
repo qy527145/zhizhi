@@ -22,7 +22,10 @@ interface WorkspaceState {
     identifier: string;
     description?: string;
   }) => Promise<Project>;
-  updateProject: (id: string, b: { name?: string; description?: string }) => Promise<void>;
+  updateProject: (
+    id: string,
+    b: { name?: string; description?: string; field_scheme_id?: string | null },
+  ) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
   addMember: (email: string) => Promise<void>;
   reset: () => void;

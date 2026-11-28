@@ -10,6 +10,7 @@ import { useIssues } from "@/stores/issues";
 import { toast } from "@/stores/toast";
 import { useUi } from "@/stores/ui";
 import { useWorkspace } from "@/stores/workspace";
+import { FieldInput } from "./CustomFields";
 import { AssigneeButton, DueButton, PriorityButton, StartButton, StateButton } from "./IssueProps";
 import { Avatar, LabelDot } from "./icons";
 import { AttachmentStrip, Markdown } from "./Markdown";
@@ -58,6 +59,12 @@ function ActivityText({ a, issue }: { a: Activity; issue: Issue }) {
   };
   if (a.field === "created") return <>创建了任务</>;
   if (a.field === "labels") return <>更新了标签</>;
+  if (a.field === "custom_field")
+    return (
+      <>
+        更新了 <span className="font-medium text-zinc-700">{a.new_value}</span>
+      </>
+    );
   if (a.field === "assignee_id" && !a.new_value) return <>取消了指派</>;
   if (a.field === "due_date" && !a.new_value) return <>清除了截止日期</>;
   if (a.field === "start_date" && !a.new_value) return <>清除了开始日期</>;
@@ -72,6 +79,7 @@ function ActivityText({ a, issue }: { a: Activity; issue: Issue }) {
 export function IssueDetail({ issueId, mode }: { issueId: string; mode: "peek" | "page" }) {
   const issue = useIssues((s) => s.byId[issueId]);
   const labels = useIssues((s) => (issue ? s.meta[issue.project_id]?.labels : undefined));
+  const fields = useIssues((s) => (issue ? s.meta[issue.project_id]?.fields : undefined));
   const update = useIssues((s) => s.update);
   const remove = useIssues((s) => s.remove);
   const members = useWorkspace((s) => s.members);
@@ -179,6 +187,22 @@ export function IssueDetail({ issueId, mode }: { issueId: string; mode: "peek" |
               })}
             </button>
           </Prop>
+          {fields && fields.length > 0 && (
+            <div className="mt-3 space-y-1 border-t border-zinc-100 pt-3">
+              {fields.map((f) => (
+                <Prop key={f.id} label={f.required ? `${f.name} *` : f.name} title={f.description}>
+                  <FieldInput
+                    // 值被外部改动（他人编辑、方案变更）时重置内部草稿。
+                    key={`${f.id}-${JSON.stringify(issue.custom_fields[f.id] ?? null)}`}
+                    field={f}
+                    value={issue.custom_fields[f.id]}
+                    placeholder="未填写"
+                    onChange={(v) => update(issue.id, { custom_fields: { [f.id]: v } })}
+                  />
+                </Prop>
+              ))}
+            </div>
+          )}
           <div className="mt-4 space-y-1 border-t border-zinc-100 pt-4 text-xs text-zinc-400">
             <div>创建者：{members.find((m) => m.id === issue.created_by)?.name ?? "—"}</div>
             <div>创建于 {relativeTime(issue.created_at)}</div>
@@ -190,10 +214,23 @@ export function IssueDetail({ issueId, mode }: { issueId: string; mode: "peek" |
   );
 }
 
-function Prop({ label, k, children }: { label: string; k?: string; children: React.ReactNode }) {
+function Prop({
+  label,
+  k,
+  title,
+  children,
+}: {
+  label: string;
+  k?: string;
+  title?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="group flex min-h-8 items-center">
-      <span className="flex w-20 shrink-0 items-center gap-1 text-xs text-zinc-500">
+      <span
+        className="flex w-20 shrink-0 items-center gap-1 truncate text-xs text-zinc-500"
+        title={title || label}
+      >
         {label}
         {k && <Kbd className="hidden h-4 min-w-4 text-[10px] group-hover:inline-flex">{k}</Kbd>}
       </span>

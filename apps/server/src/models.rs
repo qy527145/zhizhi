@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 
 pub fn new_id() -> String {
@@ -38,6 +38,8 @@ pub struct Project {
     pub name: String,
     pub identifier: String,
     pub description: String,
+    /// 项目选用的自定义字段方案，见 `api/fields.rs`。
+    pub field_scheme_id: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -83,6 +85,9 @@ pub struct Issue {
     pub attachments: Vec<Attachment>,
     #[sqlx(skip)]
     pub comment_count: i64,
+    /// 自定义字段值：字段 id → JSON 值。只含有值的字段。
+    #[sqlx(skip)]
+    pub custom_fields: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -122,6 +127,49 @@ pub struct ApiToken {
     pub last_used_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
+
+/// 自定义字段方案（模板）。`fields` 按 position 排好序。
+#[derive(Debug, Serialize, FromRow)]
+pub struct FieldScheme {
+    pub id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub description: String,
+    pub created_at: DateTime<Utc>,
+    #[sqlx(skip)]
+    pub fields: Vec<CustomField>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FieldOption {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct CustomField {
+    pub id: String,
+    pub scheme_id: String,
+    pub name: String,
+    pub kind: String,
+    #[sqlx(json)]
+    pub options: Vec<FieldOption>,
+    pub required: bool,
+    pub description: String,
+    pub position: f64,
+}
+
+pub const FIELD_KINDS: [&str; 8] = [
+    "text",
+    "number",
+    "date",
+    "select",
+    "multi_select",
+    "member",
+    "checkbox",
+    "url",
+];
 
 pub const PRIORITIES: [&str; 5] = ["urgent", "high", "medium", "low", "none"];
 pub const STATE_GROUPS: [&str; 5] = ["backlog", "unstarted", "started", "completed", "cancelled"];

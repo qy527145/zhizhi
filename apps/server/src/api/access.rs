@@ -78,3 +78,21 @@ pub async fn ensure_member(
     ok.map(|_| ())
         .ok_or(AppError::BadRequest("该用户不是工作区成员".into()))
 }
+
+/// 工作区管理操作（成员、自定义字段方案）只允许所有者和管理员。
+pub async fn ensure_admin(
+    db: &sqlx::SqlitePool,
+    workspace_id: &str,
+    user_id: &str,
+) -> AppResult<()> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?")
+            .bind(workspace_id)
+            .bind(user_id)
+            .fetch_optional(db)
+            .await?;
+    match row {
+        Some((role,)) if role == "owner" || role == "admin" => Ok(()),
+        _ => Err(AppError::Forbidden),
+    }
+}

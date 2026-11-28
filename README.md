@@ -136,16 +136,34 @@ GET|PATCH|DELETE /issues/{id}
 GET|POST /issues/{id}/comments             GET /issues/{id}/activities
 POST   /workspaces/{slug}/files            GET /files/{id}
 GET|POST /tokens                           DELETE /tokens/{id}
+GET|POST /projects/{id}/views              PATCH|DELETE /views/{id}
+GET|POST /workspaces/{slug}/field-schemes  自定义字段方案（创建/修改需所有者或管理员）
+GET|PATCH|DELETE /field-schemes/{id}       POST /field-schemes/{id}/duplicate
+POST   /field-schemes/{id}/fields          PATCH|DELETE /custom-fields/{id}
+GET    /projects/{id}/fields               项目当前方案的字段
+GET    /projects/{id}/export               导出 Excel（筛选参数同任务列表）
+POST   /workspaces/{slug}/export           按 {"issue_ids":[…]} 的顺序导出 Excel
 
 以下不在 /api 下（安装时还没登录）：
 
 GET    /install.sh | /install.ps1           安装脚本
 GET    /download                            下载页
 GET    /dl/{文件名}                         CLI 制品与 latest.json
-GET|POST /projects/{id}/views              PATCH|DELETE /views/{id}
 ```
 
 PATCH 任务时，`assignee_id` / `due_date` 传 `null` 表示清空，不传表示不修改。
+
+### 自定义字段
+
+所有者/管理员在 Web「自定义字段」页维护**字段方案**（一套字段的模板，内置研发、运营、客服三套起步模板，
+也可复制已有方案再改），并为项目选用一套方案；项目下的任务即拥有这些字段。字段类型：文本、数字、日期、
+单选、多选、成员、勾选、链接，可设为必填。任务读写时用 `custom_fields`（键为字段 id，也接受字段名；
+选项可写 id 或名称）。切换方案不会删除旧值，切回来时数据仍在；删除选项会清掉任务上对应的值。
+
+### 导出 Excel
+
+任务视图右上角「导出」按当前筛选与排序生成 `.xlsx`（含自定义字段列、冻结表头、自动筛选）；
+命令行用 `zhizhi issue export`。单次最多 20000 条。
 
 ## 配置
 

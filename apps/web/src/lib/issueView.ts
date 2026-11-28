@@ -131,7 +131,14 @@ export function filterIssues(issues: Issue[], f: IssueFilter, ctx: ViewContext):
       !(i.due_date && i.due_date >= ctx.today && i.due_date <= addDays(ctx.today, 7))
     )
       return false;
-    if (q && !`${i.title}\n${i.description}\n${i.seq}`.toLowerCase().includes(q)) return false;
+    if (q) {
+      // 文本类自定义字段也参与关键字搜索（选项、成员存的是 id，不参与）。
+      const extra = Object.values(i.custom_fields ?? {})
+        .filter((v) => typeof v === "string" || typeof v === "number")
+        .join("\n");
+      const hay = `${i.title}\n${i.description}\n${i.seq}\n${extra}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
     return true;
   });
 }
