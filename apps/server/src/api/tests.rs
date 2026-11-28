@@ -519,10 +519,20 @@ async fn export_issues_to_xlsx() {
         ids.push(i["id"].as_str().unwrap().to_owned());
     }
 
-    // xlsx 是 zip：以 PK 开头。
     let (status, bytes) = c.raw(&format!("/api/projects/{proj}/export"), &tok).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(bytes.starts_with(b"PK"));
+    // 解开 xlsx 核对内容：自定义字段的表头和值都在，且排在「描述」之前。
+    let (header, values) = xlsx_header_and_strings(&bytes);
+    assert!(
+        values.iter().any(|v| v == "某某公司"),
+        "自定义字段值未导出：{values:?}"
+    );
+    let col = |s: &str| header.iter().position(|x| x == s);
+    let field = col("客户").unwrap_or_else(|| panic!("缺少自定义字段列：{header:?}"));
+    assert!(
+        field < col("描述").unwrap(),
+        "自定义字段应在描述列之前：{header:?}"
+    );
 
     let (status, _) = c
         .json(
@@ -547,4 +557,38 @@ async fn export_issues_to_xlsx() {
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// 解析导出的 xlsx：返回第一行表头（按列顺序）和共享字符串表里的全部文本。
+fn xlsx_header_and_strings(bytes: &[u8]) -> (Vec<String>, Vec<String>) {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("xlsx 是 zip");
+    let mut read = |name: &str| {
+        let mut xml = String::new();
+        zip.by_name(name)
+            .expect(name)
+            .read_to_string(&mut xml)
+            .unwrap();
+        xml
+    };
+    let strings: Vec<String> = read("xl/sharedStrings.xml")
+        .split("<t")
+        .skip(1)
+        .filter_map(|p| p.split_once('>').and_then(|(_, r)| r.split_once("</t>")))
+        .map(|(t, _)| t.to_owned())
+        .collect();
+    let sheet = read("xl/worksheets/sheet1.xml");
+    let row1 = sheet
+        .split("<row r=\"1\"")
+        .nth(1)
+        .and_then(|r| r.split("</row>").next())
+        .expect("表头行");
+    // 单元格按列顺序写出，值是共享字符串的下标。
+    let header = row1
+        .split("<v>")
+        .skip(1)
+        .filter_map(|v| v.split("</v>").next()?.parse::<usize>().ok())
+        .map(|i| strings[i].clone())
+        .collect();
+    (header, strings)
 }

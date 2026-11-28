@@ -43,6 +43,7 @@ tower-http = { version = "0.7", features = ["compression-gzip", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v7"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # 单二进制优先：体积与启动速度比极限吞吐更重要。
 #

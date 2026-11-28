@@ -274,7 +274,9 @@ fn field_columns(lookup: &Lookup, rows: &[Issue]) -> Vec<FieldColumn> {
     cols
 }
 
-const BASE_HEADERS: [(&str, f64); 14] = [
+/// 内置列。自定义字段列紧跟其后，「描述」放在最后一列：描述很宽，
+/// 放中间会把自定义字段挤到屏幕外，打开文件时看起来像没导出。
+const BASE_HEADERS: [(&str, f64); 13] = [
     ("编号", 10.0),
     ("标题", 40.0),
     ("项目", 14.0),
@@ -288,8 +290,8 @@ const BASE_HEADERS: [(&str, f64); 14] = [
     ("创建时间", 17.0),
     ("更新时间", 17.0),
     ("评论数", 8.0),
-    ("描述", 60.0),
 ];
+const DESC_HEADER: (&str, f64) = ("描述", 60.0);
 
 fn excel_date(s: &str) -> Option<ExcelDateTime> {
     let d = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
@@ -307,9 +309,29 @@ fn excel_datetime(t: chrono::DateTime<Utc>) -> Option<ExcelDateTime> {
 
 struct Formats {
     header: Format,
+    field_header: Format,
     date: Format,
     datetime: Format,
     wrap: Format,
+}
+
+impl Formats {
+    fn new() -> Self {
+        Self {
+            header: Format::new()
+                .set_bold()
+                .set_background_color("#F4F4F5")
+                .set_align(FormatAlign::VerticalCenter),
+            // 自定义字段表头用浅蓝底，和内置列区分开。
+            field_header: Format::new()
+                .set_bold()
+                .set_background_color("#DBEAFE")
+                .set_align(FormatAlign::VerticalCenter),
+            date: Format::new().set_num_format("yyyy-mm-dd"),
+            datetime: Format::new().set_num_format("yyyy-mm-dd hh:mm"),
+            wrap: Format::new().set_text_wrap().set_align(FormatAlign::Top),
+        }
+    }
 }
 
 fn write_date(
@@ -330,15 +352,7 @@ fn write_date(
 
 fn build_workbook(lookup: &Lookup, rows: &[Issue]) -> Result<Vec<u8>, XlsxError> {
     let mut wb = Workbook::new();
-    let fm = Formats {
-        header: Format::new()
-            .set_bold()
-            .set_background_color("#F4F4F5")
-            .set_align(FormatAlign::VerticalCenter),
-        date: Format::new().set_num_format("yyyy-mm-dd"),
-        datetime: Format::new().set_num_format("yyyy-mm-dd hh:mm"),
-        wrap: Format::new().set_text_wrap().set_align(FormatAlign::Top),
-    };
+    let fm = Formats::new();
     let fcols = field_columns(lookup, rows);
     let ws = wb.add_worksheet();
     ws.set_name("任务")?;
@@ -350,11 +364,14 @@ fn build_workbook(lookup: &Lookup, rows: &[Issue]) -> Result<Vec<u8>, XlsxError>
         col += 1;
     }
     for f in &fcols {
-        ws.write_string_with_format(0, col, &f.name, &fm.header)?;
+        ws.write_string_with_format(0, col, &f.name, &fm.field_header)?;
         ws.set_column_width(col, if f.kind == "text" { 24.0 } else { 14.0 })?;
         col += 1;
     }
-    let last_col = col.saturating_sub(1);
+    let desc_col = col;
+    ws.write_string_with_format(0, desc_col, DESC_HEADER.0, &fm.header)?;
+    ws.set_column_width(desc_col, DESC_HEADER.1)?;
+    let last_col = desc_col;
 
     for (idx, i) in rows.iter().enumerate() {
         let r = u32::try_from(idx + 1).unwrap_or(u32::MAX);
@@ -402,7 +419,7 @@ fn build_workbook(lookup: &Lookup, rows: &[Issue]) -> Result<Vec<u8>, XlsxError>
         )?;
         // Excel 单元格上限 32767 字符。
         let desc: String = i.description.chars().take(32_000).collect();
-        ws.write_string_with_format(r, 13, desc, &fm.wrap)?;
+        ws.write_string_with_format(r, desc_col, desc, &fm.wrap)?;
 
         let defs: BTreeMap<&str, &CustomField> = lookup
             .fields
