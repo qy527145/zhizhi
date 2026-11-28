@@ -1,5 +1,6 @@
 {
   "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.cargo.targetDir": true,
   "rust-analyzer.imports.granularity.group": "module",
   "editor.formatOnSave": true,
   "[rust]": {
